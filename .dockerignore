@@ -1,0 +1,6 @@
+.github
+dist
+*.sql
+*.md
+.env
+__pycache__

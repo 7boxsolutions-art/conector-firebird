@@ -1,0 +1,35 @@
+# Uso com Docker Compose comum (sem Swarm/Portainer).
+# n8n precisa estar na mesma rede: ajuste "rede_n8n" para o nome da rede do seu n8n.
+services:
+  fb25:
+    image: jacobalberty/firebird:v2.5.9-sc
+    restart: unless-stopped
+    environment: { ISC_PASSWORD: "${FB_SENHA}", TZ: America/Sao_Paulo }
+    volumes: [ "bancos:/firebird/data" ]
+    networks: { rede_n8n: { aliases: [ migracao-fb25 ] } }
+  fb30:
+    image: jacobalberty/firebird:v3.0
+    restart: unless-stopped
+    environment: { ISC_PASSWORD: "${FB_SENHA}", TZ: America/Sao_Paulo }
+    volumes: [ "bancos:/firebird/data" ]
+    networks: { rede_n8n: { aliases: [ migracao-fb30 ] } }
+  conector:
+    image: conector-firebird:1.2       # ou ghcr.io/<org>/conector-firebird:1.2 (sem build)
+    build: .
+    restart: unless-stopped
+    environment:
+      CONECTOR_TOKEN: "${CONECTOR_TOKEN}"
+      FB_SENHA: "${FB_SENHA}"
+      HOST_FB25: migracao-fb25
+      HOST_FB30: migracao-fb30
+      APAGAR_BANCOS_APOS_HORAS: "${APAGAR_BANCOS_APOS_HORAS:-72}"
+      APAGAR_RESULTADOS_APOS_DIAS: "${APAGAR_RESULTADOS_APOS_DIAS:-3}"
+    volumes: [ "bancos:/dados" ]
+    ports: [ "127.0.0.1:8080:8080" ]
+    depends_on: [ fb25, fb30 ]
+    networks: { rede_n8n: { aliases: [ conector-firebird ] } }
+volumes:
+  bancos:
+networks:
+  rede_n8n:
+    external: true

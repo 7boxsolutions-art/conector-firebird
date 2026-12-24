@@ -1,0 +1,128 @@
+# =====================================================================================
+#  Stack "conector" - Conector Firebird para migração Seven (v1.2)
+#  Para colar em: Portainer > Stacks > + Add stack > Web editor
+#  NÃO precisa de SSH nem de "docker build": as imagens já vêm prontas do GHCR.
+# =====================================================================================
+#
+#  PREENCHA SÓ O BLOCO "x-config" LOGO ABAIXO (cada item aparece uma única vez):
+#
+#   1. (já preenchido) imagens em ghcr.io/7boxsolutions-art
+
+#   2. TROQUE_REDE_DO_N8N -> nome da rede que o n8n usa. No Portainer: Stacks > (stack do
+#                            n8n) > Editor: procure no fim do arquivo "networks:" e copie o
+#                            nome que tem "external: true". (No SetupOrion costuma ser o nome
+#                            escolhido na instalação - verificar.)
+#   3. TROQUE_SENHA_FIREBIRD -> uma senha forte só com letras e números (sem : @ / " ').
+#   4. TROQUE_CHAVE_DO_CONECTOR -> uma chave longa (40+ letras e números). É a mesma que vai
+#                            na credencial "Conector Firebird (X-API-Key)" do n8n.
+#
+#  Depois clique em "Deploy the stack". Dê à stack o nome: conector
+#
+#  ATALHO B (imagem construída no próprio Portainer, sem GHCR): troque as 3 linhas de
+#  imagem por:  conector-firebird:1.2  /  jacobalberty/firebird:v2.5.9-sc  /
+#  jacobalberty/firebird:v3.0   (ver 3_plano_aplicacao.md, seção "Atalho B").
+#
+#  O n8n continua usando http://conector-firebird:8080 (rede interna, sem subdomínio).
+#  O subdomínio público só é necessário para o painel enviar bancos pelo navegador:
+#  veja o bloco "TRAEFIK (opcional)" no serviço conector.
+# =====================================================================================
+
+version: "3.8"
+
+x-config:
+  imagem_conector: &imagem_conector "ghcr.io/7boxsolutions-art/conector-firebird:1.2"
+  imagem_fb25:     &imagem_fb25     "ghcr.io/7boxsolutions-art/firebird:2.5"
+  imagem_fb30:     &imagem_fb30     "ghcr.io/7boxsolutions-art/firebird:3.0"
+  rede_n8n:        &rede_n8n        "TROQUE_REDE_DO_N8N"
+  senha_firebird:  &senha_firebird  "TROQUE_SENHA_FIREBIRD"
+  chave_conector:  &chave_conector  "TROQUE_CHAVE_DO_CONECTOR"
+
+# ------------------------------------------------------------------ (não precisa mexer daqui para baixo)
+services:
+
+  fb25:                       # Firebird 2.5: abre bancos de Firebird 1.x / 2.0 / 2.1 / 2.5 (ODS 10/11)
+    image: *imagem_fb25
+    environment:
+      ISC_PASSWORD: *senha_firebird
+      TZ: America/Sao_Paulo
+    volumes:
+      - migracao_bancos:/firebird/data
+    networks:
+      rede_n8n:
+        aliases: [migracao-fb25]
+    # A própria imagem já traz um healthcheck (testa a porta 3050).
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      restart_policy:
+        condition: any
+
+  fb30:                       # Firebird 3.0: abre bancos de Firebird 3.0 (ODS 12) e restaura .FBK
+    image: *imagem_fb30
+    environment:
+      ISC_PASSWORD: *senha_firebird
+      TZ: America/Sao_Paulo
+    volumes:
+      - migracao_bancos:/firebird/data
+    networks:
+      rede_n8n:
+        aliases: [migracao-fb30]
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      restart_policy:
+        condition: any
+
+  conector:                   # API + página de envio. O n8n chama http://conector-firebird:8080
+    image: *imagem_conector
+    environment:
+      CONECTOR_TOKEN: *chave_conector
+      FB_SENHA: *senha_firebird
+      HOST_FB25: migracao-fb25
+      HOST_FB30: migracao-fb30
+      APAGAR_BANCOS_APOS_HORAS: "72"      # LGPD: apaga bancos enviados após 72 h (0 = nunca)
+      APAGAR_RESULTADOS_APOS_DIAS: "3"    # LGPD: apaga planilhas/relatórios após 3 dias (72 h) (0 = nunca)
+    volumes:
+      - migracao_bancos:/dados
+    networks:
+      rede_n8n:
+        aliases: [conector-firebird]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/saude', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      mode: replicated
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      restart_policy:
+        condition: any
+      # ---------------------------------------------------------------- TRAEFIK (opcional)
+      # Só ative se for usar o PAINEL para enviar bancos pelo navegador.
+      # Para ativar: apague o "# " (cerquilha + espaço) do começo das 6 linhas abaixo e troque
+      # conector.SEUDOMINIO.com.br pelo subdomínio criado no DNS (apontando para a VPS).
+      # Confira "websecure" e "letsencryptresolver" nas labels da stack do n8n (SetupOrion
+      # costuma usar esses nomes - verificar).
+      # ATENÇÃO: se o subdomínio estiver com a nuvem LARANJA (proxy) no Cloudflare,
+      # envios acima de 100 MB falham. Deixe-o "DNS only" (nuvem cinza) ou envie .ZIP.
+      # labels:
+      #   - traefik.enable=true
+      #   - traefik.http.routers.conector_firebird.rule=Host(`conector.SEUDOMINIO.com.br`)
+      #   - traefik.http.routers.conector_firebird.entrypoints=websecure
+      #   - traefik.http.routers.conector_firebird.tls.certresolver=letsencryptresolver
+      #   - traefik.http.services.conector_firebird.loadbalancer.server.port=8080
+
+volumes:
+  migracao_bancos:            # bancos enviados e resultados (fica no disco da VPS)
+
+networks:
+  rede_n8n:
+    external: true
+    name: *rede_n8n

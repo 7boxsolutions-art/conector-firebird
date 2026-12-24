@@ -1,0 +1,119 @@
+# Publica as imagens do conector no GitHub Container Registry (GHCR).
+#
+# O que este workflow faz (sozinho, nos servidores do GitHub):
+#   1) Constrói a imagem do conector e publica em
+#        ghcr.io/<dono-do-repositorio>/conector-firebird:<VERSAO>  e  :latest
+#   2) Copia (espelha) as imagens Firebird do Docker Hub para o GHCR, para não depender
+#      do Docker Hub (a imagem jacobalberty está arquivada desde 25/01/2025):
+#        jacobalberty/firebird:v2.5.9-sc -> ghcr.io/<dono>/firebird:2.5  e  :2.5.9-sc
+#        jacobalberty/firebird:v3.0      -> ghcr.io/<dono>/firebird:3.0  e  :3.0-jacobalberty
+#      O espelho só é feito se a imagem ainda não existir no GHCR, ou quando você roda
+#      o workflow à mão marcando "Espelhar de novo".
+#
+# Não precisa preencher nenhum nome aqui: o <dono> é a conta/organização dona do
+# repositório (ex.: github.com/seviin/conector-firebird -> ghcr.io/seviin/...).
+#
+# Quando roda: a cada push na branch main (se mudar código), ou à mão em
+# Actions > "Publicar imagens" > Run workflow.
+#
+# Para lançar uma versão nova: mude VERSAO abaixo e faça o commit.
+
+name: Publicar imagens
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "Dockerfile"
+      - "requirements.txt"
+      - ".github/workflows/publicar-imagens.yml"
+  workflow_dispatch:
+    inputs:
+      espelhar_de_novo:
+        description: "Espelhar de novo as imagens Firebird (mesmo se já existirem no GHCR)"
+        type: boolean
+        default: false
+
+env:
+  VERSAO: "1.2"                               # versão do conector (vira a tag da imagem)
+  FB25_ORIGEM: "docker.io/jacobalberty/firebird:v2.5.9-sc"
+  FB30_ORIGEM: "docker.io/jacobalberty/firebird:v3.0"
+
+permissions:
+  contents: read
+  packages: write                             # permite publicar no GHCR com o GITHUB_TOKEN
+
+jobs:
+  conector:
+    name: Conector (build e publicação)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Nome do dono em minúsculas (o GHCR exige)
+        run: echo "DONO=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+
+      - name: Preparar o Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Entrar no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construir e publicar
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ghcr.io/${{ env.DONO }}/conector-firebird:${{ env.VERSAO }}
+            ghcr.io/${{ env.DONO }}/conector-firebird:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSAO }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+  firebird:
+    name: Espelhar imagens Firebird
+    runs-on: ubuntu-latest
+    steps:
+      - name: Nome do dono em minúsculas
+        run: echo "DONO=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+
+      - name: Entrar no GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Copiar Firebird 2.5 e 3.0 para o GHCR
+        env:
+          FORCAR: ${{ github.event.inputs.espelhar_de_novo || 'false' }}
+        run: |
+          set -euo pipefail
+          espelhar () {
+            origem="$1"; shift
+            principal="ghcr.io/${DONO}/firebird:$1"
+            if [ "$FORCAR" != "true" ] && docker manifest inspect "$principal" > /dev/null 2>&1; then
+              echo "Já existe $principal - nada a fazer."
+              return 0
+            fi
+            docker pull --platform linux/amd64 "$origem"
+            for tag in "$@"; do
+              docker tag "$origem" "ghcr.io/${DONO}/firebird:${tag}"
+              docker push "ghcr.io/${DONO}/firebird:${tag}"
+            done
+          }
+          espelhar "$FB25_ORIGEM" 2.5 2.5.9-sc
+          espelhar "$FB30_ORIGEM" 3.0 3.0-jacobalberty
+
+      - name: Lembrete
+        run: |
+          echo "::notice::Imagens prontas em ghcr.io/${DONO}/. Na primeira vez, confira em github.com -> seu perfil/organização -> Packages se os pacotes conector-firebird e firebird estão como Public (ou cadastre o ghcr.io no Portainer com um token)."
